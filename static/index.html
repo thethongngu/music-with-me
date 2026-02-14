@@ -1,0 +1,339 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Music With Me</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    background: #0f0f0f;
+    color: #e0e0e0;
+    min-height: 100vh;
+  }
+  .container {
+    max-width: 600px;
+    margin: 0 auto;
+    padding: 24px 16px;
+  }
+  h1 {
+    text-align: center;
+    font-size: 1.5rem;
+    margin-bottom: 24px;
+    color: #fff;
+  }
+  .add-form {
+    display: flex;
+    gap: 8px;
+    margin-bottom: 32px;
+  }
+  .add-form input {
+    flex: 1;
+    padding: 10px 14px;
+    border-radius: 8px;
+    border: 1px solid #333;
+    background: #1a1a1a;
+    color: #fff;
+    font-size: 14px;
+    outline: none;
+  }
+  .add-form input:focus { border-color: #5b5bf7; }
+  .add-form button {
+    padding: 10px 20px;
+    border-radius: 8px;
+    border: none;
+    background: #5b5bf7;
+    color: #fff;
+    font-size: 14px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .add-form button:hover { background: #4a4ae0; }
+  .add-form button:disabled { opacity: 0.5; cursor: not-allowed; }
+
+  .now-playing {
+    background: #1a1a2e;
+    border-radius: 12px;
+    padding: 20px;
+    margin-bottom: 24px;
+  }
+  .now-playing .label {
+    font-size: 12px;
+    text-transform: uppercase;
+    color: #888;
+    letter-spacing: 1px;
+    margin-bottom: 8px;
+  }
+  .now-playing .title {
+    font-size: 18px;
+    font-weight: 600;
+    color: #fff;
+    margin-bottom: 12px;
+    word-break: break-word;
+  }
+  .progress-bar {
+    width: 100%;
+    height: 4px;
+    background: #333;
+    border-radius: 2px;
+    overflow: hidden;
+    margin-bottom: 6px;
+  }
+  .progress-bar .fill {
+    height: 100%;
+    background: #5b5bf7;
+    border-radius: 2px;
+    transition: width 1s linear;
+  }
+  .time-display {
+    display: flex;
+    justify-content: space-between;
+    font-size: 12px;
+    color: #888;
+  }
+  .idle-message {
+    text-align: center;
+    color: #666;
+    padding: 20px;
+  }
+
+  .queue-section h2 {
+    font-size: 14px;
+    text-transform: uppercase;
+    color: #888;
+    letter-spacing: 1px;
+    margin-bottom: 12px;
+  }
+  .queue-list { list-style: none; }
+  .queue-item {
+    display: flex;
+    align-items: center;
+    padding: 10px 12px;
+    border-radius: 8px;
+    margin-bottom: 4px;
+    gap: 12px;
+  }
+  .queue-item:hover { background: #1a1a1a; }
+  .queue-item .num {
+    font-size: 14px;
+    color: #555;
+    min-width: 24px;
+    text-align: center;
+  }
+  .queue-item .info { flex: 1; min-width: 0; }
+  .queue-item .song-title {
+    font-size: 14px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .queue-item .song-status {
+    font-size: 12px;
+    color: #666;
+  }
+  .status-downloading { color: #f0a030; }
+  .status-ready { color: #50c050; }
+  .status-playing { color: #5b5bf7; }
+  .status-done { color: #555; }
+  .status-error { color: #e04040; }
+  .queue-item.is-done { opacity: 0.4; }
+</style>
+</head>
+<body>
+<div class="container">
+  <h1>Music With Me</h1>
+
+  <div class="add-form">
+    <input type="text" id="urlInput" placeholder="Paste a YouTube link..." />
+    <button id="addBtn" onclick="addSong()">Add</button>
+  </div>
+
+  <div id="nowPlaying"></div>
+
+  <div class="queue-section">
+    <h2>Queue</h2>
+    <ul class="queue-list" id="queueList"></ul>
+  </div>
+</div>
+
+<audio id="audioEl" preload="auto"></audio>
+
+<script>
+const audioEl = document.getElementById('audioEl');
+const urlInput = document.getElementById('urlInput');
+const addBtn = document.getElementById('addBtn');
+let currentSongId = null;
+let progressInterval = null;
+let currentDuration = 0;
+let syncElapsed = 0;
+let syncTime = 0;
+
+function formatTime(s) {
+  if (!s || s < 0) s = 0;
+  const m = Math.floor(s / 60);
+  const sec = Math.floor(s % 60);
+  return m + ':' + String(sec).padStart(2, '0');
+}
+
+async function addSong() {
+  const url = urlInput.value.trim();
+  if (!url) return;
+  addBtn.disabled = true;
+  urlInput.value = '';
+  try {
+    await fetch('/api/queue', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url })
+    });
+  } catch (e) {
+    console.error('Failed to add song:', e);
+  }
+  addBtn.disabled = false;
+  urlInput.focus();
+}
+
+urlInput.addEventListener('keydown', e => {
+  if (e.key === 'Enter') addSong();
+});
+
+async function fetchStatus() {
+  try {
+    const res = await fetch('/api/status');
+    return await res.json();
+  } catch { return null; }
+}
+
+async function fetchQueue() {
+  try {
+    const res = await fetch('/api/queue');
+    return await res.json();
+  } catch { return []; }
+}
+
+function renderNowPlaying(status) {
+  const el = document.getElementById('nowPlaying');
+  if (!status || !status.playing || !status.currentSong) {
+    el.innerHTML = '<div class="now-playing"><div class="idle-message">No song playing. Add a YouTube link to get started.</div></div>';
+    clearInterval(progressInterval);
+    return;
+  }
+
+  const song = status.currentSong;
+  const elapsed = status.elapsed;
+  const duration = song.duration || 0;
+  currentDuration = duration;
+  syncElapsed = elapsed;
+  syncTime = Date.now();
+
+  el.innerHTML = `
+    <div class="now-playing">
+      <div class="label">Now Playing</div>
+      <div class="title">${escapeHtml(song.title || 'Loading...')}</div>
+      <div class="progress-bar"><div class="fill" id="progressFill"></div></div>
+      <div class="time-display">
+        <span id="timeElapsed">${formatTime(elapsed)}</span>
+        <span>${formatTime(duration)}</span>
+      </div>
+    </div>
+  `;
+
+  clearInterval(progressInterval);
+  progressInterval = setInterval(updateProgress, 1000);
+  updateProgress();
+}
+
+function updateProgress() {
+  const now = Date.now();
+  const elapsed = syncElapsed + (now - syncTime) / 1000;
+  const pct = currentDuration > 0 ? Math.min(100, (elapsed / currentDuration) * 100) : 0;
+  const fill = document.getElementById('progressFill');
+  const timeEl = document.getElementById('timeElapsed');
+  if (fill) fill.style.width = pct + '%';
+  if (timeEl) timeEl.textContent = formatTime(elapsed);
+}
+
+function renderQueue(queue, currentIndex) {
+  const el = document.getElementById('queueList');
+  if (!queue || queue.length === 0) {
+    el.innerHTML = '';
+    return;
+  }
+  el.innerHTML = queue.map((song, i) => {
+    const isDone = song.status === 'done';
+    const statusClass = 'status-' + song.status;
+    const statusLabel = song.status === 'downloading' ? 'Downloading...'
+      : song.status === 'ready' ? 'Ready'
+      : song.status === 'playing' ? 'Playing'
+      : song.status === 'done' ? 'Played'
+      : song.status === 'error' ? 'Error'
+      : song.status;
+    return `<li class="queue-item ${isDone ? 'is-done' : ''}">
+      <span class="num">${i + 1}</span>
+      <div class="info">
+        <div class="song-title">${escapeHtml(song.title || song.url || '...')}</div>
+        <div class="song-status ${statusClass}">${statusLabel}${song.duration ? ' \u00b7 ' + formatTime(song.duration) : ''}</div>
+      </div>
+    </li>`;
+  }).join('');
+}
+
+function escapeHtml(s) {
+  const d = document.createElement('div');
+  d.textContent = s;
+  return d.innerHTML;
+}
+
+async function syncPlayback(status) {
+  if (!status || !status.playing || !status.currentSong) {
+    audioEl.pause();
+    currentSongId = null;
+    return;
+  }
+
+  const song = status.currentSong;
+  if (song.id !== currentSongId) {
+    currentSongId = song.id;
+    audioEl.src = '/audio/' + song.id;
+    audioEl.load();
+  }
+
+  try {
+    audioEl.currentTime = status.elapsed;
+    await audioEl.play();
+  } catch (e) {
+    // Autoplay may be blocked — user interaction needed
+    console.log('Playback blocked by browser, click page to enable');
+  }
+}
+
+async function refresh() {
+  const [status, queue] = await Promise.all([fetchStatus(), fetchQueue()]);
+  renderNowPlaying(status);
+  renderQueue(queue, status ? status.currentIndex : -1);
+  syncPlayback(status);
+}
+
+// SSE for real-time updates
+function connectSSE() {
+  const es = new EventSource('/api/events');
+  es.onmessage = () => refresh();
+  es.onerror = () => {
+    es.close();
+    setTimeout(connectSSE, 3000);
+  };
+}
+
+// Enable autoplay after first click
+document.addEventListener('click', () => {
+  if (audioEl.paused && currentSongId) {
+    audioEl.play().catch(() => {});
+  }
+}, { once: true });
+
+refresh();
+connectSSE();
+</script>
+</body>
+</html>
