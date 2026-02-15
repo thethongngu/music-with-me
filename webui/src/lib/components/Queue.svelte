@@ -1,76 +1,94 @@
 <script lang="ts">
-	import { getQueue, formatTime, statusLabel } from '$lib/player.svelte.js';
+	import { getQueue, getCurrentSong, formatTime, statusLabel } from '$lib/player.svelte.js';
 
 	const queue = $derived(getQueue());
+	const currentSong = $derived(getCurrentSong());
+	const upNext = $derived(
+		queue.filter((s) => s.status !== 'done' && s.status !== 'playing' && s.id !== currentSong?.id)
+	);
 </script>
 
-<div class="queue-section">
-	<h2>Queue</h2>
-	<ul class="queue-list">
-		{#each queue as song, i (song.id)}
-			<li class="queue-item" class:is-done={song.status === 'done'}>
-				<span class="num">{i + 1}</span>
-				<div class="info">
-					<div class="song-title">{song.title || song.url || '...'}</div>
-					<div class="song-status status-{song.status}">
-						{statusLabel(song.status)}{song.duration ? ` \u00b7 ${formatTime(song.duration)}` : ''}
+{#if upNext.length > 0}
+	<div class="queue">
+		<h2>Up Next</h2>
+		<ul>
+			{#each upNext as song, i (song.id)}
+				<li>
+					<span class="index">{i + 1}</span>
+					<div class="song-info">
+						<p class="song-title">{song.title || song.url || '...'}</p>
+						<p class="song-meta status-{song.status}">
+							{statusLabel(song.status)}{song.duration ? ` \u00b7 ${formatTime(song.duration)}` : ''}
+						</p>
 					</div>
-				</div>
-			</li>
-		{/each}
-	</ul>
-</div>
+				</li>
+			{/each}
+		</ul>
+	</div>
+{/if}
 
 <style>
-	.queue-section h2 {
-		font-size: 14px;
+	.queue {
+		background: var(--bg-card);
+		border: 1px solid var(--border);
+		border-radius: 14px;
+		padding: 16px;
+		transition: background 0.2s, border-color 0.2s;
+	}
+	h2 {
+		font-size: 0.625rem;
+		font-weight: 500;
 		text-transform: uppercase;
-		color: #888;
-		letter-spacing: 1px;
+		letter-spacing: 0.08em;
+		color: var(--text-secondary);
 		margin-bottom: 12px;
 	}
-	.queue-list {
+	ul {
 		list-style: none;
 		padding: 0;
 		margin: 0;
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
 	}
-	.queue-item {
+	li {
 		display: flex;
 		align-items: center;
-		padding: 10px 12px;
+		padding: 10px 8px;
 		border-radius: 8px;
-		margin-bottom: 4px;
 		gap: 12px;
+		transition: background 0.1s;
 	}
-	.queue-item:hover {
-		background: #1a1a1a;
+	li:hover {
+		background: var(--bg-card-hover);
 	}
-	.num {
-		font-size: 14px;
-		color: #555;
-		min-width: 24px;
+.index {
+		font-size: 0.75rem;
+		color: var(--text-tertiary);
+		min-width: 20px;
 		text-align: center;
+		font-variant-numeric: tabular-nums;
 	}
-	.info {
+	.song-info {
 		flex: 1;
 		min-width: 0;
 	}
 	.song-title {
-		font-size: 14px;
+		font-size: 0.8125rem;
+		color: var(--text);
 		white-space: nowrap;
 		overflow: hidden;
 		text-overflow: ellipsis;
+		line-height: 1.4;
 	}
-	.song-status {
-		font-size: 12px;
-		color: #666;
+	.song-meta {
+		font-size: 0.6875rem;
+		color: var(--text-tertiary);
+		margin-top: 2px;
 	}
-	:global(.status-downloading) { color: #f0a030; }
-	:global(.status-ready) { color: #50c050; }
-	:global(.status-playing) { color: #5b5bf7; }
-	:global(.status-done) { color: #555; }
-	:global(.status-error) { color: #e04040; }
-	.is-done {
-		opacity: 0.4;
-	}
+	:global(.status-downloading) { color: #f0a030 !important; }
+	:global(.status-ready) { color: #34d399 !important; }
+	:global(.status-playing) { color: #6c6cf5 !important; }
+	:global(.status-done) { color: var(--text-tertiary) !important; }
+	:global(.status-error) { color: #ef4444 !important; }
 </style>

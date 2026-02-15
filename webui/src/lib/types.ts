@@ -2,8 +2,9 @@ export interface Song {
 	id: string;
 	title: string;
 	url: string;
+	videoId: string;
 	duration: number;
-	status: 'downloading' | 'ready' | 'playing' | 'done' | 'error';
+	status: 'ready' | 'playing' | 'done' | 'error';
 }
 
 export interface FullState {

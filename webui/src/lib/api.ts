@@ -12,3 +12,15 @@ export async function addToQueue(url: string): Promise<Song | null> {
 		return null;
 	}
 }
+
+export async function reportDuration(id: string, duration: number): Promise<void> {
+	try {
+		await fetch('/api/duration', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ id, duration })
+		});
+	} catch {
+		// ignore
+	}
+}

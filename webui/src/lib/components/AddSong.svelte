@@ -1,21 +1,27 @@
 <script lang="ts">
 	import { addToQueue } from '$lib/api.js';
 
-	const COOLDOWN_MS = 2 * 60 * 1000;
+	const WINDOW_MS = 5 * 60 * 1000;
+	const MAX_SONGS = 5;
 
 	let url = $state('');
 	let submitting = $state(false);
 	let error = $state('');
 	let inputEl: HTMLInputElement;
-	let lastAddTime = 0;
+	let addTimes: number[] = [];
 
 	async function handleSubmit() {
 		const trimmed = url.trim();
 		if (!trimmed) return;
 
-		const elapsed = Date.now() - lastAddTime;
-		if (lastAddTime > 0 && elapsed < COOLDOWN_MS) {
-			error = 'Too fast! Wait 2 minutes between songs.';
+		const now = Date.now();
+		addTimes = addTimes.filter((t) => now - t < WINDOW_MS);
+		if (addTimes.length >= MAX_SONGS) {
+			const oldestAge = now - addTimes[0];
+			const waitSec = Math.ceil((WINDOW_MS - oldestAge) / 1000);
+			const mins = Math.floor(waitSec / 60);
+			const secs = waitSec % 60;
+			error = `Limit reached! Wait ${mins}m ${secs}s before adding another song.`;
 			return;
 		}
 
@@ -24,7 +30,7 @@
 		url = '';
 		await addToQueue(trimmed);
 		submitting = false;
-		lastAddTime = Date.now();
+		addTimes.push(Date.now());
 		inputEl?.focus();
 	}
 
@@ -33,60 +39,93 @@
 	}
 </script>
 
-<div class="add-form">
-	<input
-		type="text"
-		bind:this={inputEl}
-		bind:value={url}
-		onkeydown={handleKeydown}
-		placeholder="Paste a YouTube link..."
-	/>
-	<button onclick={handleSubmit} disabled={submitting}>Add</button>
+<div class="add-song">
+	<div class="input-row">
+		<input
+			type="text"
+			bind:this={inputEl}
+			bind:value={url}
+			onkeydown={handleKeydown}
+			placeholder="Paste a YouTube link..."
+		/>
+		<button onclick={handleSubmit} disabled={submitting}>
+			{#if submitting}
+				<span class="spinner"></span>
+			{:else}
+				Add
+			{/if}
+		</button>
+	</div>
+	{#if error}
+		<p class="error">{error}</p>
+	{/if}
 </div>
-{#if error}
-	<div class="error">{error}</div>
-{/if}
 
 <style>
-	.add-form {
+	.add-song {
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+	}
+	.input-row {
 		display: flex;
 		gap: 8px;
-		margin-bottom: 32px;
 	}
-	.add-form input {
+	input {
 		flex: 1;
 		padding: 10px 14px;
-		border-radius: 8px;
-		border: 1px solid #333;
-		background: #1a1a1a;
-		color: #fff;
-		font-size: 14px;
+		border-radius: 10px;
+		border: 1px solid var(--input-border);
+		background: var(--input-bg);
+		color: var(--text);
+		font-size: 0.8125rem;
+		font-family: inherit;
 		outline: none;
+		transition: border-color 0.15s, background 0.2s;
 	}
-	.add-form input:focus {
-		border-color: #5b5bf7;
+	input::placeholder {
+		color: var(--text-tertiary);
 	}
-	.add-form button {
+	input:focus {
+		border-color: var(--accent);
+	}
+	button {
 		padding: 10px 20px;
-		border-radius: 8px;
+		border-radius: 10px;
 		border: none;
-		background: #5b5bf7;
+		background: var(--accent);
 		color: #fff;
-		font-size: 14px;
+		font-size: 0.8125rem;
+		font-weight: 500;
+		font-family: inherit;
 		cursor: pointer;
 		white-space: nowrap;
+		transition: background 0.15s;
+		min-width: 64px;
+		display: flex;
+		align-items: center;
+		justify-content: center;
 	}
-	.add-form button:hover {
-		background: #4a4ae0;
+	button:hover {
+		background: var(--accent-hover);
 	}
-	.add-form button:disabled {
+	button:disabled {
 		opacity: 0.5;
 		cursor: not-allowed;
 	}
+	.spinner {
+		width: 14px;
+		height: 14px;
+		border: 2px solid rgba(255,255,255,0.3);
+		border-top-color: #fff;
+		border-radius: 50%;
+		animation: spin 0.6s linear infinite;
+	}
+	@keyframes spin {
+		to { transform: rotate(360deg); }
+	}
 	.error {
-		color: #e04040;
-		font-size: 13px;
-		margin-top: -24px;
-		margin-bottom: 24px;
+		color: #ef4444;
+		font-size: 0.75rem;
 	}
 </style>

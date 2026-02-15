@@ -3,13 +3,11 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"sort"
-	"strconv"
+	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -18,19 +16,18 @@ import (
 type SongStatus string
 
 const (
-	StatusDownloading SongStatus = "downloading"
-	StatusReady       SongStatus = "ready"
-	StatusPlaying     SongStatus = "playing"
-	StatusDone        SongStatus = "done"
+	StatusReady   SongStatus = "ready"
+	StatusPlaying SongStatus = "playing"
+	StatusDone    SongStatus = "done"
 )
 
 type Song struct {
-	ID        string     `json:"id"`
-	Title     string     `json:"title"`
-	URL       string     `json:"url"`
-	FilePath  string     `json:"-"`
-	Duration  float64    `json:"duration"`
-	Status    SongStatus `json:"status"`
+	ID       string     `json:"id"`
+	Title    string     `json:"title"`
+	URL      string     `json:"url"`
+	VideoID  string     `json:"videoId"`
+	Duration float64    `json:"duration"`
+	Status   SongStatus `json:"status"`
 }
 
 type PlayerState struct {
@@ -40,6 +37,7 @@ type PlayerState struct {
 	playbackStartTime time.Time
 	playing           bool
 	sseClients        map[chan struct{}]struct{}
+	advanceTimer      *time.Timer
 }
 
 var state = &PlayerState{
@@ -48,19 +46,75 @@ var state = &PlayerState{
 }
 
 func main() {
-	os.MkdirAll("downloads", 0755)
-	go cleanupDownloads()
-
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/queue", handleQueue)
 	mux.HandleFunc("/api/status", handleStatus)
 	mux.HandleFunc("/api/events", handleSSE)
-	mux.HandleFunc("/audio/", handleAudio)
+	mux.HandleFunc("/api/duration", handleDuration)
 	// Serve SvelteKit build output; fall back to index.html for SPA routing
 	mux.Handle("/", spaFileServer("webui/build"))
 
 	log.Println("Server starting on :8080")
 	log.Fatal(http.ListenAndServe(":8080", mux))
+}
+
+// extractVideoID parses a YouTube URL and returns the video ID.
+func extractVideoID(rawURL string) (string, error) {
+	// Handle youtu.be short links
+	if strings.Contains(rawURL, "youtu.be/") {
+		u, err := url.Parse(rawURL)
+		if err != nil {
+			return "", fmt.Errorf("invalid URL")
+		}
+		id := strings.TrimPrefix(u.Path, "/")
+		if id == "" {
+			return "", fmt.Errorf("no video ID found")
+		}
+		return id, nil
+	}
+
+	// Handle youtube.com URLs
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return "", fmt.Errorf("invalid URL")
+	}
+
+	// /watch?v=ID
+	if v := u.Query().Get("v"); v != "" {
+		return v, nil
+	}
+
+	// /shorts/ID, /embed/ID, /v/ID
+	re := regexp.MustCompile(`^/(shorts|embed|v)/([a-zA-Z0-9_-]+)`)
+	if m := re.FindStringSubmatch(u.Path); m != nil {
+		return m[2], nil
+	}
+
+	return "", fmt.Errorf("could not extract video ID from URL")
+}
+
+// fetchTitle fetches the video title via YouTube's oEmbed API.
+func fetchTitle(videoID string) string {
+	oembedURL := "https://www.youtube.com/oembed?url=" + url.QueryEscape("https://www.youtube.com/watch?v="+videoID) + "&format=json"
+	resp, err := http.Get(oembedURL)
+	if err != nil {
+		log.Printf("oEmbed fetch error: %v", err)
+		return "Unknown"
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "Unknown"
+	}
+
+	var result struct {
+		Title string `json:"title"`
+	}
+	if json.Unmarshal(body, &result) == nil && result.Title != "" {
+		return result.Title
+	}
+	return "Unknown"
 }
 
 func handleQueue(w http.ResponseWriter, r *http.Request) {
@@ -84,14 +138,21 @@ func handleQueue(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		song := &Song{
-			URL:    req.URL,
-			Status: StatusDownloading,
+		videoID, err := extractVideoID(req.URL)
+		if err != nil {
+			http.Error(w, `{"error":"invalid YouTube URL"}`, http.StatusBadRequest)
+			return
 		}
 
-		// Extract video ID from URL for use as our song ID
-		songID := fmt.Sprintf("song_%d", time.Now().UnixNano())
-		song.ID = songID
+		title := fetchTitle(videoID)
+
+		song := &Song{
+			ID:      fmt.Sprintf("song_%d", time.Now().UnixNano()),
+			URL:     req.URL,
+			VideoID: videoID,
+			Title:   title,
+			Status:  StatusReady,
+		}
 
 		state.mu.Lock()
 		state.queue = append(state.queue, song)
@@ -101,120 +162,60 @@ func handleQueue(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(song)
 		broadcast()
 
-		// Download in background
-		go downloadSong(song)
+		tryStartPlayback()
 
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
 }
 
-func downloadSong(song *Song) {
-	outTemplate := filepath.Join("downloads", song.ID+".%(ext)s")
-	finalPath := filepath.Join("downloads", song.ID+".mp3")
-
-	// First, get metadata (title + duration) without downloading
-	metaCmd := exec.Command("yt-dlp",
-		"--no-download",
-		"--print", "title",
-		"--print", "duration",
-		"--no-playlist",
-		song.URL,
-	)
-	var metaStderr strings.Builder
-	metaCmd.Stderr = &metaStderr
-	metaOut, err := metaCmd.Output()
-	if err != nil {
-		log.Printf("yt-dlp metadata error for %s: %v\nstderr: %s", song.URL, err, metaStderr.String())
-		state.mu.Lock()
-		song.Status = "error"
-		state.mu.Unlock()
-		broadcast()
+func handleDuration(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 
-	lines := strings.Split(strings.TrimSpace(string(metaOut)), "\n")
-	title := "Unknown"
-	duration := 0.0
-	if len(lines) >= 1 {
-		title = strings.TrimSpace(lines[0])
+	var req struct {
+		ID       string  `json:"id"`
+		Duration float64 `json:"duration"`
 	}
-	if len(lines) >= 2 {
-		duration, _ = strconv.ParseFloat(strings.TrimSpace(lines[1]), 64)
-	}
-
-	// Update title early so UI shows it while downloading
-	state.mu.Lock()
-	song.Title = title
-	state.mu.Unlock()
-	broadcast()
-
-	// Now download the audio
-	dlCmd := exec.Command("yt-dlp",
-		"-x",
-		"--audio-format", "mp3",
-		"--audio-quality", "128K",
-		"-o", outTemplate,
-		"--no-playlist",
-		song.URL,
-	)
-	var dlStderr strings.Builder
-	dlCmd.Stderr = &dlStderr
-	dlOut, err := dlCmd.Output()
-	if err != nil {
-		log.Printf("yt-dlp download error for %s: %v\nstdout: %s\nstderr: %s",
-			song.URL, err, string(dlOut), dlStderr.String())
-		state.mu.Lock()
-		song.Status = "error"
-		state.mu.Unlock()
-		broadcast()
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ID == "" || req.Duration <= 0 {
+		http.Error(w, `{"error":"id and positive duration required"}`, http.StatusBadRequest)
 		return
-	}
-	log.Printf("yt-dlp download complete for %s: %s", song.ID, title)
-
-	// Verify file exists
-	if _, err := os.Stat(finalPath); err != nil {
-		log.Printf("downloaded file not found at %s: %v", finalPath, err)
-		state.mu.Lock()
-		song.Status = "error"
-		state.mu.Unlock()
-		broadcast()
-		return
-	}
-
-	// If duration parsing failed, try ffprobe
-	if duration <= 0 {
-		duration = probeDuration(finalPath)
 	}
 
 	state.mu.Lock()
-	song.Title = title
-	song.FilePath = finalPath
-	song.Duration = duration
-	song.Status = StatusReady
+	var found *Song
+	for _, s := range state.queue {
+		if s.ID == req.ID {
+			s.Duration = req.Duration
+			found = s
+			break
+		}
+	}
+
+	// If this is the currently playing song, restart the advance timer
+	if found != nil && state.playing && state.currentIndex >= 0 &&
+		state.currentIndex < len(state.queue) && state.queue[state.currentIndex].ID == req.ID {
+		remaining := req.Duration - time.Since(state.playbackStartTime).Seconds()
+		if remaining < 0 {
+			remaining = 0
+		}
+		if state.advanceTimer != nil {
+			state.advanceTimer.Stop()
+		}
+		state.advanceTimer = time.AfterFunc(time.Duration(remaining*1000)*time.Millisecond, advanceSong)
+	}
 	state.mu.Unlock()
 
-	log.Printf("Song ready: %s (%.0fs)", title, duration)
-	broadcast()
-	tryStartPlayback()
-}
+	if found == nil {
+		http.Error(w, `{"error":"song not found"}`, http.StatusNotFound)
+		return
+	}
 
-func probeDuration(path string) float64 {
-	cmd := exec.Command("ffprobe", "-v", "quiet", "-print_format", "json", "-show_format", path)
-	out, err := cmd.Output()
-	if err != nil {
-		return 0
-	}
-	var result struct {
-		Format struct {
-			Duration string `json:"duration"`
-		} `json:"format"`
-	}
-	if json.Unmarshal(out, &result) == nil {
-		d, _ := strconv.ParseFloat(result.Format.Duration, 64)
-		return d
-	}
-	return 0
+	broadcast()
+	w.Header().Set("Content-Type", "application/json")
+	fmt.Fprintf(w, `{"ok":true}`)
 }
 
 func tryStartPlayback() {
@@ -234,10 +235,13 @@ func tryStartPlayback() {
 			state.playing = true
 
 			duration := state.queue[i].Duration
-			go func() {
-				time.Sleep(time.Duration(duration*1000) * time.Millisecond)
-				advanceSong()
-			}()
+			if duration > 0 {
+				if state.advanceTimer != nil {
+					state.advanceTimer.Stop()
+				}
+				state.advanceTimer = time.AfterFunc(time.Duration(duration*1000)*time.Millisecond, advanceSong)
+			}
+			// If duration is 0 (unknown), timer will be set when client reports duration
 
 			go broadcast()
 			return
@@ -254,6 +258,7 @@ func advanceSong() {
 
 	state.queue[state.currentIndex].Status = StatusDone
 	state.playing = false
+	state.advanceTimer = nil
 	state.mu.Unlock()
 
 	broadcast()
@@ -359,78 +364,6 @@ func broadcast() {
 		case ch <- struct{}{}:
 		default:
 		}
-	}
-}
-
-func handleAudio(w http.ResponseWriter, r *http.Request) {
-	id := strings.TrimPrefix(r.URL.Path, "/audio/")
-	if id == "" {
-		http.Error(w, "not found", http.StatusNotFound)
-		return
-	}
-
-	state.mu.RLock()
-	var song *Song
-	for _, s := range state.queue {
-		if s.ID == id {
-			song = s
-			break
-		}
-	}
-	state.mu.RUnlock()
-
-	if song == nil || song.FilePath == "" {
-		http.Error(w, "not found", http.StatusNotFound)
-		return
-	}
-
-	http.ServeFile(w, r, song.FilePath)
-}
-
-// cleanupDownloads runs every hour, keeping only the 10 most recent files in downloads/.
-func cleanupDownloads() {
-	const maxFiles = 10
-	for {
-		entries, err := os.ReadDir("downloads")
-		if err != nil {
-			log.Printf("cleanup: failed to read downloads dir: %v", err)
-			time.Sleep(time.Hour)
-			continue
-		}
-
-		type fileEntry struct {
-			name    string
-			modTime time.Time
-		}
-
-		var files []fileEntry
-		for _, e := range entries {
-			if e.IsDir() {
-				continue
-			}
-			info, err := e.Info()
-			if err != nil {
-				continue
-			}
-			files = append(files, fileEntry{name: e.Name(), modTime: info.ModTime()})
-		}
-
-		if len(files) > maxFiles {
-			// Sort newest first
-			sort.Slice(files, func(i, j int) bool {
-				return files[i].modTime.After(files[j].modTime)
-			})
-			for _, f := range files[maxFiles:] {
-				path := filepath.Join("downloads", f.name)
-				if err := os.Remove(path); err != nil {
-					log.Printf("cleanup: failed to remove %s: %v", path, err)
-				} else {
-					log.Printf("cleanup: removed old file %s", f.name)
-				}
-			}
-		}
-
-		time.Sleep(time.Hour)
 	}
 }
 
