@@ -15,12 +15,13 @@
 
 	onMount(() => {
 		esRef = connectSSE();
+		// Preload player so it's ready when user taps Join (critical for iOS gesture timing)
+		initPlayer('yt-player');
 		return () => esRef?.close();
 	});
 
 	function handleJoin() {
 		joined = true;
-		initPlayer('yt-player');
 		tryResumePlayback();
 	}
 </script>
@@ -40,13 +41,21 @@
 <div class="container" class:behind-modal={!joined}>
 	<header>
 		<h1>Music With Me</h1>
-		<p class="listeners"><span class="count">{listeners}</span> listening</p>
+		<div class="listeners-badge">
+			<span class="live-dot"></span>
+			<span class="listeners-count">{listeners}</span>
+			<span class="listeners-text">{listeners === 1 ? 'person' : 'people'} listening</span>
+		</div>
 	</header>
 
 	<main>
-		<AddSong />
-		<NowPlaying />
-		<Queue />
+		<div class="col-player">
+			<NowPlaying />
+		</div>
+		<div class="col-sidebar">
+			<AddSong />
+			<Queue />
+		</div>
 	</main>
 </div>
 
@@ -82,8 +91,11 @@
 		user-select: none;
 	}
 	header {
-		text-align: center;
-		margin-bottom: 32px;
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		gap: 12px;
+		margin-bottom: 28px;
 	}
 	h1 {
 		font-size: 1.25rem;
@@ -91,22 +103,72 @@
 		color: var(--text);
 		letter-spacing: -0.01em;
 	}
-	.listeners {
-		font-size: 0.9375rem;
+
+	/* Listener badge — compact pill */
+	.listeners-badge {
+		display: inline-flex;
+		align-items: center;
+		gap: 7px;
+		background: color-mix(in srgb, var(--accent) 10%, transparent);
+		border: 1px solid color-mix(in srgb, var(--accent) 25%, transparent);
+		border-radius: 20px;
+		padding: 6px 14px;
+	}
+	.live-dot {
+		width: 7px;
+		height: 7px;
+		border-radius: 50%;
+		background: var(--accent);
+		flex-shrink: 0;
+		animation: pulse-dot 2s ease-in-out infinite;
+	}
+	@keyframes pulse-dot {
+		0%, 100% { box-shadow: 0 0 0 0 var(--accent); }
+		50% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent); }
+	}
+	.listeners-count {
+		font-size: 0.875rem;
+		font-weight: 700;
+		color: var(--accent);
+		font-variant-numeric: tabular-nums;
+		line-height: 1;
+	}
+	.listeners-text {
+		font-size: 0.75rem;
 		color: var(--text-secondary);
-		margin-top: 8px;
-		font-weight: 400;
+		font-weight: 500;
 	}
-	.listeners .count {
-		font-size: 1.75rem;
-		font-weight: 600;
-		color: var(--text);
-		display: block;
-		line-height: 1.2;
-	}
+
 	main {
 		display: flex;
 		flex-direction: column;
 		gap: 20px;
+	}
+	.col-sidebar {
+		display: flex;
+		flex-direction: column;
+		gap: 20px;
+	}
+
+	@media (min-width: 768px) {
+		.container {
+			max-width: 960px;
+		}
+		header {
+			flex-direction: row;
+			justify-content: center;
+			gap: 14px;
+		}
+		main {
+			flex-direction: row;
+		}
+		.col-player {
+			flex: 3;
+			min-width: 0;
+		}
+		.col-sidebar {
+			flex: 2;
+			min-width: 0;
+		}
 	}
 </style>

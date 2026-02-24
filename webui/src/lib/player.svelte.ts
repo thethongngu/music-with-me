@@ -1,5 +1,5 @@
 import type { Song, FullState } from './types.js';
-import { reportDuration } from './api.js';
+import { reportDuration, voteSkip } from './api.js';
 
 let queue = $state<Song[]>([]);
 let currentSong = $state<Song | null>(null);
@@ -11,10 +11,19 @@ let syncElapsed = $state(0);
 let syncTime = $state(0);
 let elapsed = $state(0);
 
+let skipVotes = $state(0);
+let skipThreshold = $state(1);
+let hasVoted = $state(false);
+let lastVotedSongId: string | null = null;
+const clientId = crypto.randomUUID();
+
 let volume = $state(20);
 let ytPlayer: YT.Player | null = null;
 let playerReady = false;
+let pendingPlay = false;
 let durationReported = $state<string | null>(null);
+let unlocked = $state(false);
+let isMobile = false;
 
 declare global {
 	interface Window {
@@ -29,12 +38,23 @@ export function getPlaying() { return playing; }
 export function getElapsed() { return elapsed; }
 export function getListeners() { return listeners; }
 export function getVolume() { return volume; }
+export function getUnlocked() { return unlocked; }
+export function getIsMobile() { return isMobile; }
+export function getSkipVotes() { return skipVotes; }
+export function getSkipThreshold() { return skipThreshold; }
+export function getHasVoted() { return hasVoted; }
+export function voteToSkip() {
+	hasVoted = !hasVoted;
+	lastVotedSongId = currentSong?.id ?? null;
+	voteSkip(clientId);
+}
 export function setVolume(v: number) {
 	volume = v;
 	if (ytPlayer && playerReady) ytPlayer.setVolume(v);
 }
 
 export function initPlayer(containerId: string) {
+	isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
 	// Load YouTube IFrame API script if not already loaded
 	if (!window.YT) {
 		const tag = document.createElement('script');
@@ -52,9 +72,10 @@ function createPlayer(containerId: string) {
 		width: '100%',
 		playerVars: {
 			autoplay: 1,
-			controls: 0,
+			controls: isMobile ? 1 : 0,
 			disablekb: 1,
 			modestbranding: 1,
+			playsinline: 1,
 			rel: 0,
 			iv_load_policy: 3,
 			showinfo: 0,
@@ -68,9 +89,18 @@ function createPlayer(containerId: string) {
 				if (currentSong && playing) {
 					ytPlayer!.loadVideoById(currentSong.videoId, syncElapsed);
 				}
+				// If user already clicked Join before player was ready, play now
+				if (pendingPlay) {
+					pendingPlay = false;
+					tryResumePlayback();
+				}
 			},
 			onStateChange: (event: YT.OnStateChangeEvent) => {
 				if (event.data === YT.PlayerState.PLAYING) {
+					// Mark player as unlocked on first play (critical for iOS)
+					if (!unlocked) {
+						unlocked = true;
+					}
 					// Ensure player is unmuted and volume is correct
 					// (browser autoplay policy can silently mute the player)
 					if (ytPlayer!.isMuted()) {
@@ -152,6 +182,13 @@ function applyState(st: FullState) {
 	currentSong = st.currentSong;
 	playing = st.playing;
 	listeners = st.listeners;
+	skipVotes = st.skipVotes;
+	skipThreshold = st.skipThreshold;
+
+	// Reset vote when song changes
+	if (currentSong?.id !== lastVotedSongId) {
+		hasVoted = false;
+	}
 
 	if (st.playing && st.currentSong) {
 		syncElapsed = st.elapsed;
@@ -186,7 +223,12 @@ export function connectSSE(): EventSource {
 }
 
 export function tryResumePlayback() {
-	if (ytPlayer && playerReady && currentSongId) {
+	if (!ytPlayer || !playerReady) {
+		// Player not ready yet — set flag so onReady triggers playback
+		pendingPlay = true;
+		return;
+	}
+	if (currentSongId) {
 		const playerState = ytPlayer.getPlayerState();
 		if (playerState !== YT.PlayerState.PLAYING) {
 			ytPlayer.playVideo();

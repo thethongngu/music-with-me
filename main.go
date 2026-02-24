@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"strings"
 	"sync"
@@ -38,11 +39,13 @@ type PlayerState struct {
 	playing           bool
 	sseClients        map[chan struct{}]struct{}
 	advanceTimer      *time.Timer
+	skipVotes         map[string]struct{}
 }
 
 var state = &PlayerState{
 	currentIndex: -1,
 	sseClients:   make(map[chan struct{}]struct{}),
+	skipVotes:    make(map[string]struct{}),
 }
 
 func main() {
@@ -51,6 +54,8 @@ func main() {
 	mux.HandleFunc("/api/status", handleStatus)
 	mux.HandleFunc("/api/events", handleSSE)
 	mux.HandleFunc("/api/duration", handleDuration)
+	mux.HandleFunc("/api/search", handleSearch)
+	mux.HandleFunc("/api/skip", handleSkip)
 	// Serve SvelteKit build output; fall back to index.html for SPA routing
 	mux.Handle("/", spaFileServer("webui/build"))
 
@@ -233,6 +238,7 @@ func tryStartPlayback() {
 			state.queue[i].Status = StatusPlaying
 			state.playbackStartTime = time.Now()
 			state.playing = true
+			state.skipVotes = make(map[string]struct{})
 
 			duration := state.queue[i].Duration
 			if duration > 0 {
@@ -259,6 +265,7 @@ func advanceSong() {
 	state.queue[state.currentIndex].Status = StatusDone
 	state.playing = false
 	state.advanceTimer = nil
+	state.skipVotes = make(map[string]struct{})
 	state.mu.Unlock()
 
 	broadcast()
@@ -266,23 +273,27 @@ func advanceSong() {
 }
 
 type FullState struct {
-	CurrentSong  *Song   `json:"currentSong"`
-	CurrentIndex int     `json:"currentIndex"`
-	Elapsed      float64 `json:"elapsed"`
-	ServerTime   int64   `json:"serverTime"`
-	Playing      bool    `json:"playing"`
-	Listeners    int     `json:"listeners"`
-	Queue        []*Song `json:"queue"`
+	CurrentSong   *Song   `json:"currentSong"`
+	CurrentIndex  int     `json:"currentIndex"`
+	Elapsed       float64 `json:"elapsed"`
+	ServerTime    int64   `json:"serverTime"`
+	Playing       bool    `json:"playing"`
+	Listeners     int     `json:"listeners"`
+	Queue         []*Song `json:"queue"`
+	SkipVotes     int     `json:"skipVotes"`
+	SkipThreshold int     `json:"skipThreshold"`
 }
 
 // buildState creates a snapshot of the current state. Caller must hold state.mu (RLock or Lock).
 func buildState() FullState {
 	fs := FullState{
-		CurrentIndex: state.currentIndex,
-		ServerTime:   time.Now().UnixMilli(),
-		Playing:      state.playing,
-		Listeners:    len(state.sseClients),
-		Queue:        state.queue,
+		CurrentIndex:  state.currentIndex,
+		ServerTime:    time.Now().UnixMilli(),
+		Playing:       state.playing,
+		Listeners:     len(state.sseClients),
+		Queue:         state.queue,
+		SkipVotes:     len(state.skipVotes),
+		SkipThreshold: len(state.sseClients)/2 + 1,
 	}
 	if fs.Queue == nil {
 		fs.Queue = []*Song{}
@@ -365,6 +376,116 @@ func broadcast() {
 		default:
 		}
 	}
+}
+
+func handleSkip(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var req struct {
+		ClientID string `json:"clientId"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ClientID == "" {
+		http.Error(w, `{"error":"clientId required"}`, http.StatusBadRequest)
+		return
+	}
+
+	state.mu.Lock()
+	if !state.playing {
+		state.mu.Unlock()
+		http.Error(w, `{"error":"no song playing"}`, http.StatusBadRequest)
+		return
+	}
+
+	if _, exists := state.skipVotes[req.ClientID]; exists {
+		delete(state.skipVotes, req.ClientID)
+	} else {
+		state.skipVotes[req.ClientID] = struct{}{}
+	}
+	threshold := len(state.sseClients)/2 + 1
+	shouldSkip := len(state.skipVotes) >= threshold
+	state.mu.Unlock()
+
+	if shouldSkip {
+		advanceSong()
+	} else {
+		broadcast()
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	fmt.Fprintf(w, `{"ok":true}`)
+}
+
+func handleSearch(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+
+	apiKey := os.Getenv("YOUTUBE_API_KEY")
+	q := r.URL.Query().Get("q")
+	if apiKey == "" || q == "" {
+		fmt.Fprint(w, "[]")
+		return
+	}
+
+	ytURL := "https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&maxResults=5&q=" +
+		url.QueryEscape(q) + "&key=" + url.QueryEscape(apiKey)
+
+	resp, err := http.Get(ytURL)
+	if err != nil {
+		fmt.Fprint(w, "[]")
+		return
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		fmt.Fprint(w, "[]")
+		return
+	}
+
+	var ytResp struct {
+		Items []struct {
+			ID struct {
+				VideoId string `json:"videoId"`
+			} `json:"id"`
+			Snippet struct {
+				Title      string `json:"title"`
+				Thumbnails struct {
+					Default struct {
+						URL string `json:"url"`
+					} `json:"default"`
+				} `json:"thumbnails"`
+			} `json:"snippet"`
+		} `json:"items"`
+	}
+
+	if json.Unmarshal(body, &ytResp) != nil {
+		fmt.Fprint(w, "[]")
+		return
+	}
+
+	type searchResult struct {
+		VideoID   string `json:"videoId"`
+		Title     string `json:"title"`
+		Thumbnail string `json:"thumbnail"`
+	}
+
+	results := make([]searchResult, 0, len(ytResp.Items))
+	for _, item := range ytResp.Items {
+		results = append(results, searchResult{
+			VideoID:   item.ID.VideoId,
+			Title:     item.Snippet.Title,
+			Thumbnail: item.Snippet.Thumbnails.Default.URL,
+		})
+	}
+
+	json.NewEncoder(w).Encode(results)
 }
 
 // spaFileServer serves static files from dir, falling back to index.html for SPA routing.

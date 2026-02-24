@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { getCurrentSong, getPlaying, getElapsed, formatTime, getVolume, setVolume } from '$lib/player.svelte.js';
+	import { getCurrentSong, getPlaying, getElapsed, formatTime, getVolume, setVolume, getUnlocked, getIsMobile, getSkipVotes, getSkipThreshold, getHasVoted, voteToSkip } from '$lib/player.svelte.js';
 
 	const isPlaying = $derived(getPlaying());
 	const elapsed = $derived(getElapsed());
@@ -7,7 +7,40 @@
 	const duration = $derived(song?.duration ?? 0);
 	const progress = $derived(duration > 0 ? Math.min(100, (elapsed / duration) * 100) : 0);
 	const volume = $derived(getVolume());
+	const playerUnlocked = $derived(getUnlocked());
+	const mobile = $derived(getIsMobile());
+	const skipVoteCount = $derived(getSkipVotes());
+	const skipThreshold = $derived(getSkipThreshold());
+	const voted = $derived(getHasVoted());
+	// On mobile, force-show video until player is unlocked so user can tap play
+	const needsTap = $derived(mobile && !playerUnlocked && isPlaying && !!song);
 	let showVideo = $state(false);
+	const videoVisible = $derived(needsTap || (isPlaying && !!song && showVideo));
+
+	let trackEl: HTMLDivElement;
+	let dragging = $state(false);
+
+	function updateVolumeFromY(clientY: number) {
+		const rect = trackEl.getBoundingClientRect();
+		const ratio = 1 - (clientY - rect.top) / rect.height;
+		setVolume(Math.round(Math.max(0, Math.min(100, ratio * 100))));
+	}
+
+	function onTrackPointerDown(e: PointerEvent) {
+		e.preventDefault();
+		dragging = true;
+		(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+		updateVolumeFromY(e.clientY);
+	}
+
+	function onTrackPointerMove(e: PointerEvent) {
+		if (!dragging) return;
+		updateVolumeFromY(e.clientY);
+	}
+
+	function onTrackPointerUp() {
+		dragging = false;
+	}
 </script>
 
 <div class="now-playing">
@@ -17,49 +50,71 @@
 				<span class="label">Now Playing</span>
 				<h2 class="title">{song.title || 'Loading...'}</h2>
 			</div>
-			<button class="icon-btn" title={showVideo ? 'Hide video' : 'Show video'} onclick={() => showVideo = !showVideo}>
-				{#if showVideo}
-					<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
-				{:else}
-					<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
-				{/if}
-			</button>
+			<div class="header-actions">
+				<button
+					class="header-btn"
+					class:voted
+					title={voted ? 'Unvote skip' : 'Vote to skip'}
+					onclick={() => voteToSkip()}
+				>
+					<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" y1="5" x2="19" y2="19"/></svg>
+					Skip {skipVoteCount}/{skipThreshold}
+				</button>
+				<button class="header-btn" class:active={showVideo} title={showVideo ? 'Hide video' : 'Show video'} onclick={() => showVideo = !showVideo}>
+					<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="14" height="14" rx="2"/><path d="M22 7l-6 4 6 4V7z"/></svg>
+				</button>
+			</div>
 		</div>
 	{/if}
 
+	{#if needsTap}
+		<p class="tap-hint">Tap the video to start playback</p>
+	{/if}
+
 	<!-- yt-player MUST live outside any {#if} block so Svelte never destroys it -->
-	<div class="video-container" class:hidden={!isPlaying || !song || !showVideo}>
+	<div class="video-container" class:hidden={!videoVisible} class:locked={playerUnlocked}>
 		<div id="yt-player"></div>
 	</div>
 
 	{#if isPlaying && song}
-		<div class="progress-bar">
-			<div class="fill" style="width: {progress}%"></div>
-		</div>
-		<div class="time-row">
-			<span>{formatTime(elapsed)}</span>
-			<span>{formatTime(duration)}</span>
-		</div>
-
-		<div class="controls">
-			<button class="icon-btn volume-btn" title="Mute" onclick={() => setVolume(volume > 0 ? 0 : 20)}>
-				{#if volume === 0}
-					<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>
-				{:else if volume < 50}
-					<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
-				{:else}
-					<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
-				{/if}
-			</button>
-			<input
-				type="range"
-				min="0"
-				max="100"
-				step="1"
-				value={volume}
-				oninput={(e) => setVolume(Number(e.currentTarget.value))}
-			/>
-			<span class="volume-value">{volume}%</span>
+		<div class="controls-row">
+			<div class="progress-group">
+				<div class="progress-bar">
+					<div class="fill" style="width: {progress}%"></div>
+				</div>
+				<div class="time-row">
+					<span>{formatTime(elapsed)}</span>
+					<span>{formatTime(duration)}</span>
+				</div>
+			</div>
+			<div class="volume-wrap">
+				<button class="volume-btn" title="Mute" onclick={() => setVolume(volume > 0 ? 0 : 20)}>
+					{#if volume === 0}
+						<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>
+					{:else if volume < 50}
+						<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
+					{:else}
+						<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
+					{/if}
+				</button>
+				<div class="volume-popup">
+					<div class="volume-card">
+						<span class="volume-label">{volume}</span>
+						<!-- svelte-ignore a11y_no_static_element_interactions -->
+						<div
+							class="volume-track"
+							bind:this={trackEl}
+							onpointerdown={onTrackPointerDown}
+							onpointermove={onTrackPointerMove}
+							onpointerup={onTrackPointerUp}
+							onpointercancel={onTrackPointerUp}
+						>
+							<div class="volume-track-fill" style="height: {volume}%"></div>
+							<div class="volume-thumb" style="bottom: {volume}%"></div>
+						</div>
+					</div>
+				</div>
+			</div>
 		</div>
 	{:else}
 		<div class="idle">
@@ -105,23 +160,45 @@
 		word-break: break-word;
 	}
 
-	.icon-btn {
+	.header-actions {
+		display: flex;
+		align-items: center;
+		gap: 8px;
 		flex-shrink: 0;
+	}
+
+	/* Unified style for skip + video buttons */
+	.header-btn {
+		display: flex;
+		align-items: center;
+		gap: 5px;
 		background: none;
 		border: 1px solid var(--border);
 		border-radius: 8px;
 		color: var(--text-secondary);
-		width: 34px;
-		height: 34px;
-		display: flex;
-		align-items: center;
-		justify-content: center;
+		font-size: 0.6875rem;
+		font-weight: 500;
+		padding: 6px 10px;
+		height: 32px;
 		cursor: pointer;
-		transition: color 0.15s, border-color 0.15s;
+		transition: color 0.15s, border-color 0.15s, opacity 0.15s, background 0.15s;
+		white-space: nowrap;
 	}
-	.icon-btn:hover {
+	.header-btn:hover {
 		color: var(--text);
 		border-color: var(--text-tertiary);
+	}
+	.header-btn.voted {
+		background: var(--accent);
+		border-color: var(--accent);
+		color: #fff;
+	}
+	.header-btn.voted:hover {
+		opacity: 0.85;
+	}
+	.header-btn.active {
+		color: var(--accent);
+		border-color: var(--accent);
 	}
 
 	.video-container {
@@ -148,9 +225,25 @@
 		width: 100%;
 		height: 100%;
 		z-index: 1;
+		pointer-events: none;
+	}
+	.video-container.locked::after {
+		pointer-events: all;
 	}
 	.video-container.hidden {
 		display: none;
+	}
+
+	/* --- Controls row: progress bar + volume icon --- */
+	.controls-row {
+		display: flex;
+		align-items: flex-start;
+		gap: 10px;
+	}
+	.progress-group {
+		flex: 1;
+		min-width: 0;
+		padding-top: 10px;
 	}
 
 	.progress-bar {
@@ -159,6 +252,8 @@
 		background: var(--progress-bg);
 		border-radius: 2px;
 		overflow: hidden;
+		cursor: default;
+		opacity: 0.5;
 	}
 	.fill {
 		height: 100%;
@@ -175,54 +270,97 @@
 		font-variant-numeric: tabular-nums;
 	}
 
-	.controls {
-		display: flex;
-		align-items: center;
-		gap: 10px;
-		margin-top: 14px;
+	/* --- Volume: icon + vertical popup slider --- */
+	.volume-wrap {
+		position: relative;
+		flex-shrink: 0;
 	}
 	.volume-btn {
+		background: none;
 		border: none;
-		width: 28px;
-		height: 28px;
+		color: var(--text-secondary);
+		width: 24px;
+		height: 24px;
+		padding: 0;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		cursor: pointer;
+		transition: color 0.15s;
 	}
-	.volume-value {
+	.volume-btn:hover {
+		color: var(--text);
+	}
+
+	/* Outer popup: includes invisible padding to bridge gap */
+	.volume-popup {
+		position: absolute;
+		bottom: 100%;
+		left: 50%;
+		transform: translateX(-50%);
+		padding-bottom: 8px;
+		opacity: 0;
+		pointer-events: none;
+		transition: opacity 0.15s;
+		z-index: 10;
+	}
+	.volume-wrap:hover .volume-popup {
+		opacity: 1;
+		pointer-events: auto;
+	}
+
+	/* Card that holds the custom slider */
+	.volume-card {
+		background: var(--bg-card);
+		border: 1px solid var(--border);
+		border-radius: 10px;
+		padding: 10px 12px 12px;
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		gap: 8px;
+		box-shadow: 0 4px 16px rgba(0, 0, 0, 0.15);
+	}
+	.volume-label {
 		font-size: 0.6875rem;
-		color: var(--text-tertiary);
-		min-width: 30px;
-		text-align: right;
+		font-weight: 600;
+		color: var(--text);
 		font-variant-numeric: tabular-nums;
+		line-height: 1;
 	}
-	.controls input[type='range'] {
-		flex: 1;
-		-webkit-appearance: none;
-		appearance: none;
-		height: 3px;
-		background: var(--volume-track);
+
+	/* Custom track */
+	.volume-track {
+		position: relative;
+		width: 4px;
+		height: 80px;
+		background: var(--progress-bg);
 		border-radius: 2px;
-		outline: none;
 		cursor: pointer;
+		touch-action: none;
 	}
-	.controls input[type='range']::-webkit-slider-thumb {
-		-webkit-appearance: none;
-		appearance: none;
+	.volume-track-fill {
+		position: absolute;
+		bottom: 0;
+		left: 0;
+		width: 100%;
+		border-radius: 2px;
+		background: var(--accent);
+		transition: height 0.05s linear;
+	}
+	.volume-thumb {
+		position: absolute;
+		left: 50%;
 		width: 12px;
 		height: 12px;
 		border-radius: 50%;
 		background: var(--accent);
-		cursor: pointer;
-		transition: transform 0.1s;
+		transform: translate(-50%, 50%);
+		transition: bottom 0.05s linear, box-shadow 0.15s;
+		box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent);
 	}
-	.controls input[type='range']::-webkit-slider-thumb:hover {
-		transform: scale(1.2);
-	}
-	.controls input[type='range']::-moz-range-thumb {
-		width: 12px;
-		height: 12px;
-		border-radius: 50%;
-		background: var(--accent);
-		border: none;
-		cursor: pointer;
+	.volume-track:hover .volume-thumb {
+		box-shadow: 0 0 0 5px color-mix(in srgb, var(--accent) 25%, transparent);
 	}
 
 	.idle {
@@ -238,5 +376,17 @@
 		margin-top: 4px;
 		font-weight: 400 !important;
 		font-size: 0.75rem !important;
+	}
+	.tap-hint {
+		text-align: center;
+		font-size: 0.75rem;
+		color: var(--accent);
+		font-weight: 500;
+		margin-bottom: 8px;
+		animation: pulse 1.5s ease-in-out infinite;
+	}
+	@keyframes pulse {
+		0%, 100% { opacity: 1; }
+		50% { opacity: 0.5; }
 	}
 </style>

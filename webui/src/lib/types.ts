@@ -7,6 +7,12 @@ export interface Song {
 	status: 'ready' | 'playing' | 'done' | 'error';
 }
 
+export interface SearchResult {
+	videoId: string;
+	title: string;
+	thumbnail: string;
+}
+
 export interface FullState {
 	currentSong: Song | null;
 	currentIndex: number;
@@ -15,4 +21,6 @@ export interface FullState {
 	playing: boolean;
 	listeners: number;
 	queue: Song[];
+	skipVotes: number;
+	skipThreshold: number;
 }

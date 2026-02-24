@@ -15,11 +15,11 @@
 
 <div class="overlay">
 	<div class="modal">
-		<h1>You're the first one here!</h1>
-
 		{#if others === 0}
+			<h1>You're the first one here!</h1>
 			<p class="sub">Add music and share the link to invite friends.</p>
 		{:else}
+		    <h1>Music with me</h1>
 			<p class="tagline">Listen together, in sync</p>
 			<div class="stats">
 				<span class="listener-count">{others}</span>
